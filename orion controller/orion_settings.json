@@ -1,0 +1,45 @@
+{
+  "network": {
+    "rover_ip": "192.168.4.1",
+    "rover_port": 4210,
+    "send_interval_ms": 100
+  },
+  "keys": {
+    "Up": "CMD:FWD",
+    "Down": "CMD:REV",
+    "Left": "CMD:LEFT",
+    "Right": "CMD:RIGHT",
+    "e": "CMD:EXCAVATE",
+    "r": "CMD:RESET"
+  },
+  "logging": {
+    "log_folder": "logs",
+    "filename_prefix": "orion_log",
+    "logger_interval_s": 5
+  },
+  "virtual_logger": {
+    "placeholder_notice": "PLACEHOLDER PRESETS: replace these display-model values with team-approved simulation values. They are not hardware specifications.",
+    "bus_voltage_v": 12.0,
+    "current_a": {
+      "IDLE": 0.2,
+      "FWD": 1.2,
+      "REV": 1.2,
+      "TURN": 1.8,
+      "EXCAVATE": 1.0
+    },
+    "terrain_load_factor": 1.0,
+    "battery_capacity_wh": 100.0,
+    "update_interval_ms": 250,
+    "reset_key": "F6"
+  },
+  "ui": {
+    "font_size": 12,
+    "colors": {
+      "background": "#000000",
+      "foreground": "#00FF66",
+      "accent": "#FFCC00",
+      "error": "#FF4040",
+      "panel": "#101010"
+    }
+  }
+}
