@@ -12,9 +12,14 @@ from pathlib import Path
 
 APP_FOLDER = Path(__file__).resolve().parent
 SETTINGS_PATH = APP_FOLDER / "orion_settings.json"
-SIMULATION_LABEL = "SIMULATED (preset model, not a measurement) — NOT REAL MEASUREMENTS"
+SIMULATION_LABEL = "SIMULATED (preset model, not a measurement)"
 DRIVE_COMMANDS = {"CMD:FWD", "CMD:REV", "CMD:LEFT", "CMD:RIGHT"}
-MODEL_STATES = {"IDLE", "FWD", "REV", "TURN", "EXCAVATE"}
+ARM_COMMANDS = {"CMD:ARM_UP", "CMD:ARM_DOWN"}
+REPEAT_COMMANDS = DRIVE_COMMANDS | ARM_COMMANDS
+DRIVE_KEY_COMMANDS = DRIVE_COMMANDS
+EXCAVATION_KEY_COMMANDS = ARM_COMMANDS
+MODE_NAMES = {"DRIVE", "EXCAVATE"}
+MODEL_STATES = {"IDLE", "FWD", "REV", "TURN", "ARM_UP", "ARM_DOWN"}
 
 DEFAULT_SETTINGS = {
     "network": {
@@ -23,12 +28,18 @@ DEFAULT_SETTINGS = {
         "send_interval_ms": 100,
     },
     "keys": {
-        "Up": "CMD:FWD",
-        "Down": "CMD:REV",
-        "Left": "CMD:LEFT",
-        "Right": "CMD:RIGHT",
-        "e": "CMD:EXCAVATE",
-        "r": "CMD:RESET",
+        "drive": {
+            "Up": "CMD:FWD",
+            "Down": "CMD:REV",
+            "Left": "CMD:LEFT",
+            "Right": "CMD:RIGHT",
+        },
+        "excavation": {
+            "Up": "CMD:ARM_UP",
+            "Down": "CMD:ARM_DOWN",
+        },
+        "mode_toggle_key": "e",
+        "exit_key": "r",
     },
     "logging": {
         "log_folder": "logs",
@@ -36,20 +47,15 @@ DEFAULT_SETTINGS = {
         "logger_interval_s": 5,
     },
     "virtual_logger": {
-        "placeholder_notice": (
-            "PLACEHOLDER PRESETS: replace these display-model values with team-approved "
-            "simulation values. They are not hardware specifications."
-        ),
-        "bus_voltage_v": 12.0,
-        "current_a": {
-            "IDLE": 0.20,
-            "FWD": 1.20,
-            "REV": 1.20,
-            "TURN": 1.80,
-            "EXCAVATE": 1.00,
+        "state_presets": {
+            "IDLE": {"label": "PLACEHOLDER", "bus_voltage_v": 12.0, "current_a": 0.20, "power_w": 2.4},
+            "FWD": {"label": "PLACEHOLDER", "bus_voltage_v": 12.0, "current_a": 1.20, "power_w": 14.4},
+            "REV": {"label": "PLACEHOLDER", "bus_voltage_v": 12.0, "current_a": 1.20, "power_w": 14.4},
+            "TURN": {"label": "PLACEHOLDER", "bus_voltage_v": 12.0, "current_a": 1.80, "power_w": 21.6},
+            "ARM_UP": {"label": "PLACEHOLDER", "bus_voltage_v": 12.0, "current_a": 1.00, "power_w": 12.0},
+            "ARM_DOWN": {"label": "PLACEHOLDER", "bus_voltage_v": 12.0, "current_a": 1.00, "power_w": 12.0},
         },
-        "terrain_load_factor": 1.0,
-        "battery_capacity_wh": 100.0,
+        "battery_capacity_wh": {"label": "PLACEHOLDER", "value": 100.0},
         "update_interval_ms": 250,
         "reset_key": "F6",
     },
@@ -140,16 +146,40 @@ def validate_settings(settings, errors):
         errors.append("network.rover_ip must be an IPv4 address; default used")
         network["rover_ip"] = defaults["network"]["rover_ip"]
 
-    key_map = settings.get("keys", {})
-    if not isinstance(key_map, dict):
+    key_settings = settings.get("keys", {})
+    if not isinstance(key_settings, dict):
         errors.append("keys must be an object; defaults used")
         settings["keys"] = copy.deepcopy(defaults["keys"])
-        key_map = settings["keys"]
-    else:
+        key_settings = settings["keys"]
+
+    allowed_key_settings = {"drive", "excavation", "mode_toggle_key", "exit_key"}
+    for setting_name in list(key_settings):
+        if setting_name not in allowed_key_settings:
+            errors.append(f"keys.{setting_name} is obsolete or unknown; ignored")
+            del key_settings[setting_name]
+
+    for mode_name, allowed_commands in (
+            ("drive", DRIVE_KEY_COMMANDS),
+            ("excavation", EXCAVATION_KEY_COMMANDS)):
+        key_map = key_settings.get(mode_name)
+        if not isinstance(key_map, dict):
+            errors.append(f"keys.{mode_name} must be an object; defaults used")
+            key_settings[mode_name] = copy.deepcopy(defaults["keys"][mode_name])
+            key_map = key_settings[mode_name]
         for key, command in list(key_map.items()):
-            if not isinstance(key, str) or not key or not isinstance(command, str) or not command:
-                errors.append(f"Invalid key mapping {key!r}; mapping ignored")
+            if (not isinstance(key, str) or not key.strip() or
+                    not isinstance(command, str) or command not in allowed_commands):
+                errors.append(f"Invalid keys.{mode_name} mapping {key!r}; mapping ignored")
                 del key_map[key]
+            elif mode_name == "excavation" and key.lower() in {"left", "right"}:
+                errors.append(f"keys.excavation.{key} is disabled; left/right do nothing in excavation mode")
+                del key_map[key]
+
+    for setting_name in ("mode_toggle_key", "exit_key"):
+        key_name = key_settings.get(setting_name)
+        if not isinstance(key_name, str) or not key_name.strip():
+            errors.append(f"keys.{setting_name} must be a non-empty key name; default used")
+            key_settings[setting_name] = defaults["keys"][setting_name]
 
     logging_settings = settings.get("logging", {})
     for key in ("log_folder", "filename_prefix"):
@@ -167,22 +197,32 @@ def validate_settings(settings, errors):
         logging_settings["logger_interval_s"] = defaults["logging"]["logger_interval_s"]
 
     virtual = settings.get("virtual_logger", {})
-    for key in ("bus_voltage_v", "terrain_load_factor", "battery_capacity_wh"):
-        value = virtual.get(key)
-        minimum = 0.000001 if key == "battery_capacity_wh" else 0
-        if not is_number(value) or value < minimum:
-            errors.append(f"virtual_logger.{key} must be a non-negative number; default used")
-            virtual[key] = defaults["virtual_logger"][key]
-    current_map = virtual.get("current_a")
-    if not isinstance(current_map, dict):
-        errors.append("virtual_logger.current_a must be an object; defaults used")
-        virtual["current_a"] = copy.deepcopy(defaults["virtual_logger"]["current_a"])
-    else:
-        for state in MODEL_STATES:
-            value = current_map.get(state)
+    presets = virtual.get("state_presets")
+    if not isinstance(presets, dict):
+        errors.append("virtual_logger.state_presets must be an object; defaults used")
+        virtual["state_presets"] = copy.deepcopy(defaults["virtual_logger"]["state_presets"])
+        presets = virtual["state_presets"]
+    for state in MODEL_STATES:
+        preset = presets.get(state)
+        if not isinstance(preset, dict):
+            errors.append(f"virtual_logger.state_presets.{state} must be an object; default used")
+            presets[state] = copy.deepcopy(defaults["virtual_logger"]["state_presets"][state])
+            preset = presets[state]
+        preset["label"] = "PLACEHOLDER"
+        for key in ("bus_voltage_v", "current_a", "power_w"):
+            value = preset.get(key)
             if not is_number(value) or value < 0:
-                errors.append(f"virtual_logger.current_a.{state} must be non-negative; default used")
-                current_map[state] = defaults["virtual_logger"]["current_a"][state]
+                errors.append(f"virtual_logger.state_presets.{state}.{key} must be non-negative; default used")
+                preset[key] = defaults["virtual_logger"]["state_presets"][state][key]
+    capacity = virtual.get("battery_capacity_wh")
+    if not isinstance(capacity, dict):
+        errors.append("virtual_logger.battery_capacity_wh must be an object; default used")
+        virtual["battery_capacity_wh"] = copy.deepcopy(defaults["virtual_logger"]["battery_capacity_wh"])
+        capacity = virtual["battery_capacity_wh"]
+    capacity["label"] = "PLACEHOLDER"
+    if not is_number(capacity.get("value")) or capacity["value"] <= 0:
+        errors.append("virtual_logger.battery_capacity_wh.value must be greater than zero; default used")
+        capacity["value"] = defaults["virtual_logger"]["battery_capacity_wh"]["value"]
     update_interval = virtual.get("update_interval_ms")
     if (isinstance(update_interval, bool) or not isinstance(update_interval, int)
             or not 50 <= update_interval <= 5000):
@@ -192,25 +232,29 @@ def validate_settings(settings, errors):
         errors.append("virtual_logger.reset_key must be a non-empty key name; default used")
         virtual["reset_key"] = defaults["virtual_logger"]["reset_key"]
 
-    # Keep special application keys distinct from command keys in the JSON map.
-    for key in list(key_map):
-        if key.lower() in {"f5", "escape"}:
-            errors.append(f"keys.{key} conflicts with a reserved application key; mapping ignored")
-            del key_map[key]
-    reset_key = virtual["reset_key"]
-    command_keys = {key.lower() for key in key_map}
-    if reset_key.lower() in {"f5", "escape"} or reset_key.lower() in command_keys:
-        errors.append("virtual_logger.reset_key conflicts with another key; default F6 used")
-        reset_key = defaults["virtual_logger"]["reset_key"]
-        virtual["reset_key"] = reset_key
-    if reset_key.lower() in {key.lower() for key in key_map}:
-        errors.append(f"keys.{reset_key} is reserved for logger reset; mapping ignored")
-        for key in list(key_map):
-            if key.lower() == reset_key.lower():
-                del key_map[key]
-    if not isinstance(virtual.get("placeholder_notice"), str):
-        errors.append("virtual_logger.placeholder_notice must be a string; default used")
-        virtual["placeholder_notice"] = defaults["virtual_logger"]["placeholder_notice"]
+    special_keys = [
+        key_settings["mode_toggle_key"].lower(),
+        key_settings["exit_key"].lower(),
+        virtual["reset_key"].lower(),
+    ]
+    if (len(set(special_keys)) != len(special_keys) or
+            any(key in {"f5", "escape"} for key in special_keys)):
+        errors.append("Mode, exit, and logger reset keys must be distinct and not reserved; defaults used")
+        key_settings["mode_toggle_key"] = defaults["keys"]["mode_toggle_key"]
+        key_settings["exit_key"] = defaults["keys"]["exit_key"]
+        virtual["reset_key"] = defaults["virtual_logger"]["reset_key"]
+
+    reserved_keys = {
+        key_settings["mode_toggle_key"].lower(),
+        key_settings["exit_key"].lower(),
+        virtual["reset_key"].lower(),
+        "f5", "escape",
+    }
+    for mode_name in ("drive", "excavation"):
+        for key in list(key_settings[mode_name]):
+            if key.lower() in reserved_keys:
+                errors.append(f"keys.{mode_name}.{key} conflicts with a reserved application key; mapping ignored")
+                del key_settings[mode_name][key]
 
     ui = settings.get("ui", {})
     font_size = ui.get("font_size")
@@ -242,10 +286,21 @@ class OrionController:
         self.closed = False
         self.pressed = []
         self.pressed_actions = set()
+        self.keys_down = set()
+        self.blocked_until_release = set()
         self.was_driving = False
         self.last_drive_command = None
+        self.mode = "DRIVE"
+        self.telemetry_mode = None
+        self.mode_disagree_since = None
+        self.mode_mismatch = False
+        self.pending_mode_target = None
+        self.pending_mode_command = None
+        self.mode_command_attempts = 0
+        self.next_mode_retry_at = None
 
         self.virtual_state = "IDLE"
+        self.bus_voltage_v = 0.0
         self.energy_wh = 0.0
         self.elapsed_seconds = 0.0
         self.current_a = 0.0
@@ -266,9 +321,8 @@ class OrionController:
 
         network = self.settings["network"]
         self.log(f"Controller started. Target {network['rover_ip']}:{network['rover_port']}")
-        self.log(SIMULATION_LABEL)
-        self.log(self.settings["virtual_logger"]["placeholder_notice"])
-        self.send("CMD:STOP")  # Registers this socket as the rover's telemetry destination.
+        self.send("CMD:STOP")
+        self._start_mode_confirmation("DRIVE", "CMD:RESET")
         self.refresh_virtual_logger()
 
         root.bind_all("<KeyPress>", self.on_press)
@@ -282,33 +336,36 @@ class OrionController:
 
     def _build_ui(self):
         self.root.title("ORION Ground Control")
-        self.root.geometry("980x760")
+        self.root.geometry("1280x820")
 
         self.header = tk.Label(self.root, text="ORION GROUND CONTROL",
                                font=("Consolas", 20, "bold"))
         self.header.pack(pady=(10, 4))
-        self.status = tk.Label(self.root, text="STATUS: IDLE", font=("Consolas", 16, "bold"))
-        self.status.pack(pady=4)
-        self.telemetry_status = tk.Label(self.root, text="TELEMETRY WAITING",
+        self.dashboard = tk.Frame(self.root)
+        self.dashboard.pack(fill="x", padx=14, pady=8)
+        self.control_panel = tk.Frame(self.dashboard)
+        self.control_panel.pack(side="left", fill="both", expand=True, padx=(0, 12))
+        self.status = tk.Label(self.control_panel, text="STATUS: IDLE", font=("Consolas", 16, "bold"))
+        self.status.pack(anchor="w", pady=4)
+        self.mode_banner = tk.Label(self.control_panel, text="MODE: DRIVE",
+                                    font=("Consolas", 22, "bold"))
+        self.mode_banner.pack(anchor="w", pady=4)
+        self.telemetry_status = tk.Label(self.control_panel, text="TELEMETRY WAITING",
                                          font=("Consolas", 12, "bold"))
-        self.telemetry_status.pack(pady=3)
-        self.instructions = tk.Label(self.root, text="",
-                                     font=("Consolas", 10), wraplength=940)
-        self.instructions.pack(pady=4)
+        self.telemetry_status.pack(anchor="w", pady=3)
+        self.instructions = tk.Label(self.control_panel, text="",
+                                     font=("Consolas", 10), wraplength=460, justify="left")
+        self.instructions.pack(anchor="w", pady=4)
 
-        self.logger_frame = tk.LabelFrame(self.root, text="Virtual energy logger",
+        self.logger_frame = tk.LabelFrame(self.dashboard, text="VIRTUAL ENERGY MODEL",
                                           font=("Consolas", 12, "bold"), padx=12, pady=8)
-        self.logger_frame.pack(fill="x", padx=14, pady=8)
+        self.logger_frame.pack(side="right", fill="both", expand=True)
         self.simulation_warning = tk.Label(
             self.logger_frame, text=SIMULATION_LABEL,
-            font=("Consolas", 11, "bold"), wraplength=920
+            font=("Consolas", 13, "bold"), wraplength=580, justify="left"
         )
         self.simulation_warning.grid(row=0, column=0, columnspan=2,
                                      sticky="w", pady=(0, 4))
-        self.placeholder_label = tk.Label(self.logger_frame, text="",
-                                          font=("Consolas", 9), wraplength=920)
-        self.placeholder_label.grid(row=1, column=0, columnspan=2,
-                                    sticky="w", pady=(0, 6))
 
         self.logger_values = {}
         rows = (
@@ -318,21 +375,23 @@ class OrionController:
             ("Power", "power"),
             ("Energy used", "energy"),
             ("Elapsed", "elapsed"),
+            ("Battery capacity", "capacity"),
             ("Battery remaining", "battery"),
         )
         for row, (label_text, key) in enumerate(rows):
             tk.Label(self.logger_frame, text=f"{label_text}:",
-                     font=("Consolas", 11, "bold")).grid(row=row + 2, column=0,
+                     font=("Consolas", 14, "bold")).grid(row=row + 1, column=0,
                                                            sticky="w", padx=(0, 12), pady=2)
-            value = tk.Label(self.logger_frame, text="--", font=("Consolas", 11))
-            value.grid(row=row + 2, column=1, sticky="w", pady=2)
+            value = tk.Label(self.logger_frame, text="--", font=("Consolas", 14, "bold"))
+            value.grid(row=row + 1, column=1, sticky="w", pady=2)
             self.logger_values[key] = value
         self.logger_frame.columnconfigure(1, weight=1)
 
-        log_frame = tk.Frame(self.root)
+        log_frame = tk.LabelFrame(self.root, text="EVENT AND MODEL LOG",
+                                  font=("Consolas", 12, "bold"))
         log_frame.pack(fill="both", expand=True, padx=14, pady=(4, 12))
-        self.text = tk.Text(log_frame, font=("Consolas", 10), state="disabled",
-                            wrap="none", height=12)
+        self.text = tk.Text(log_frame, font=("Consolas", 12), state="disabled",
+                            wrap="none", height=14)
         scroll = tk.Scrollbar(log_frame, command=self.text.yview)
         self.text.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
@@ -348,37 +407,44 @@ class OrionController:
         foreground = colors["foreground"]
 
         self.root.configure(bg=background)
+        self.dashboard.configure(bg=background)
+        self.control_panel.configure(bg=background)
+        for child in self.root.winfo_children():
+            if isinstance(child, tk.LabelFrame) and child is not self.logger_frame:
+                child.configure(bg=background, fg=foreground)
         self.header.configure(bg=background, fg=foreground,
                               font=("Consolas", size + 8, "bold"))
         self.status.configure(bg=background, font=("Consolas", size + 4, "bold"))
         self.instructions.configure(bg=background, fg=foreground,
-                                   font=("Consolas", max(8, size - 2)), wraplength=940)
+                                   font=("Consolas", max(11, size)), wraplength=460)
         self.logger_frame.configure(bg=colors["panel"], fg=foreground,
                                     font=("Consolas", size, "bold"))
         self.simulation_warning.configure(bg=colors["panel"], fg=colors["error"],
-                                           font=("Consolas", max(8, size - 1), "bold"))
-        self.placeholder_label.configure(bg=colors["panel"], fg=colors["accent"],
-                                         font=("Consolas", max(8, size - 3)))
+                                           font=("Consolas", max(13, size + 2), "bold"),
+                                           wraplength=580)
         for child in self.logger_frame.winfo_children():
             if isinstance(child, tk.Label) and child not in self.logger_values.values():
-                if child not in (self.simulation_warning, self.placeholder_label):
+                if child is not self.simulation_warning:
                     child.configure(bg=colors["panel"], fg=foreground,
-                                   font=("Consolas", size, "bold"))
+                                   font=("Consolas", max(13, size + 2), "bold"))
         for value in self.logger_values.values():
             value.configure(bg=colors["panel"], fg=foreground,
-                            font=("Consolas", size, "bold"))
+                            font=("Consolas", max(13, size + 2), "bold"))
         self.text.configure(bg=background, fg=foreground,
                             insertbackground=foreground,
-                            font=("Consolas", max(8, size - 2)))
+                            font=("Consolas", max(11, size)))
         self._refresh_instructions()
         self._refresh_status_theme()
+        self._refresh_mode_banner()
         self._refresh_telemetry_theme()
 
     def _refresh_instructions(self):
-        reset_key = self.settings["virtual_logger"]["reset_key"]
+        keys = self.settings["keys"]
         self.instructions.configure(
-            text=f"Configured keys send commands | {reset_key} resets the SIMULATED logger "
-                 "| F5 reloads settings | Esc quits"
+            text=(f"Drive: arrows | Excavation: Up/Down arm | "
+                  f"{keys['mode_toggle_key']} toggles mode | {keys['exit_key']} returns to DRIVE "
+                  f"| {self.settings['virtual_logger']['reset_key']} resets model energy | "
+                  f"F5 reloads | Esc quits")
         )
 
     def _refresh_status_theme(self):
@@ -397,6 +463,23 @@ class OrionController:
         self.telemetry_status.configure(
             bg=colors["background"], fg=color,
             font=("Consolas", self.settings["ui"]["font_size"], "bold")
+        )
+
+    def _refresh_mode_banner(self):
+        colors = self.settings["ui"]["colors"]
+        if self.mode_mismatch:
+            text = "MODE MISMATCH"
+            color = colors["error"]
+        else:
+            shown_mode = self.telemetry_mode or self.mode
+            if shown_mode == "EXCAVATE":
+                text = "MODE: EXCAVATION (Up/Down = arm)"
+            else:
+                text = "MODE: DRIVE"
+            color = colors["foreground"]
+        self.mode_banner.configure(
+            text=text, bg=colors["background"], fg=color,
+            font=("Consolas", self.settings["ui"]["font_size"] + 8, "bold")
         )
 
     def _log_path(self, settings):
@@ -423,6 +506,8 @@ class OrionController:
             self._append_log_panel(f"LOG FILE ERROR: {error}")
 
     def _append_log_panel(self, message):
+        if SIMULATION_LABEL not in message:
+            message = f"{SIMULATION_LABEL} | {message}"
         line = f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] {message}"
         self.text.configure(state="normal")
         self.text.insert("end", line + "\n")
@@ -440,11 +525,16 @@ class OrionController:
                 self.logfile = None
                 self._append_log_panel(f"LOG FILE ERROR: {error}")
 
+    def _active_key_map(self):
+        map_name = "excavation" if self.mode == "EXCAVATE" else "drive"
+        return self.settings["keys"][map_name]
+
     def _normalized_key(self, key):
-        if key in self.settings["keys"]:
+        key_map = self._active_key_map()
+        if key in key_map:
             return key
         lowered = key.lower()
-        for configured_key in self.settings["keys"]:
+        for configured_key in key_map:
             if configured_key.lower() == lowered:
                 return configured_key
         return None
@@ -453,19 +543,100 @@ class OrionController:
         configured_key = self._normalized_key(key)
         if configured_key is None:
             return None, None
-        return configured_key, self.settings["keys"].get(configured_key)
+        return configured_key, self._active_key_map().get(configured_key)
+
+    def _clear_held_keys(self, block_until_release=True):
+        if block_until_release:
+            self.blocked_until_release.update(self.keys_down)
+        self.pressed.clear()
+        self.pressed_actions.clear()
+        self.was_driving = False
+        self.last_drive_command = None
+        self.status.configure(text="STATUS: IDLE")
+        self._refresh_status_theme()
+
+    def _start_mode_confirmation(self, target_mode, command):
+        self.pending_mode_target = target_mode
+        self.pending_mode_command = command
+        self.mode_command_attempts = 0
+        self.next_mode_retry_at = time.monotonic()
+        self._send_mode_retry_if_due()
+
+    def _send_mode_retry_if_due(self, now=None):
+        if self.pending_mode_command is None:
+            return
+        if now is None:
+            now = time.monotonic()
+        if now < self.next_mode_retry_at:
+            return
+        if self.mode_command_attempts >= 5:
+            self.log(f"MODE NOT CONFIRMED after 5 attempts: {self.pending_mode_target}")
+            self.pending_mode_command = None
+            self.pending_mode_target = None
+            self.next_mode_retry_at = None
+            return
+
+        self.send(self.pending_mode_command)
+        self.mode_command_attempts += 1
+        self.next_mode_retry_at = now + 0.2
+
+    def _change_mode(self, new_mode, command, force_reset=False):
+        changed = new_mode != self.mode
+        if changed or force_reset:
+            self._clear_held_keys(block_until_release=True)
+            self.send("CMD:STOP")
+
+        self.mode = new_mode
+        self._refresh_mode_banner()
+        self._start_mode_confirmation(new_mode, command)
+
+    def _toggle_mode(self):
+        if self.mode == "DRIVE":
+            self._change_mode("EXCAVATE", "CMD:EXCAVATE")
+        else:
+            self._change_mode("DRIVE", "CMD:RESET")
+
+    def _update_mode_mismatch(self, now=None):
+        if now is None:
+            now = time.monotonic()
+        if self.telemetry_mode is None or self.telemetry_mode == self.mode:
+            if self.mode_mismatch:
+                self.log(f"MODE SYNCED: {self.mode}")
+            self.mode_disagree_since = None
+            self.mode_mismatch = False
+        else:
+            if self.mode_disagree_since is None:
+                self.mode_disagree_since = now
+            elif now - self.mode_disagree_since >= 1.0 and not self.mode_mismatch:
+                self.mode_mismatch = True
+                self.log(
+                    f"MODE MISMATCH: controller={self.mode} rover={self.telemetry_mode}"
+                )
+        self._refresh_mode_banner()
 
     def _set_virtual_state_from_command(self, command):
         state_by_command = {
             "CMD:STOP": "IDLE",
+            "CMD:RESET": "IDLE",
+            "CMD:EXCAVATE": "IDLE",
             "CMD:FWD": "FWD",
             "CMD:REV": "REV",
             "CMD:LEFT": "TURN",
             "CMD:RIGHT": "TURN",
-            "CMD:EXCAVATE": "EXCAVATE",
-            "CMD:RESET": "IDLE",
+            "CMD:ARM_UP": "ARM_UP",
+            "CMD:ARM_DOWN": "ARM_DOWN",
         }
-        self.virtual_state = state_by_command.get(command, "IDLE")
+        if command not in state_by_command:
+            return
+        self._integrate_virtual_energy()
+        self.virtual_state = state_by_command[command]
+        self._apply_virtual_state_preset()
+
+    def _apply_virtual_state_preset(self):
+        preset = self.settings["virtual_logger"]["state_presets"][self.virtual_state]
+        self.bus_voltage_v = preset["bus_voltage_v"]
+        self.current_a = preset["current_a"]
+        self.power_w = preset["power_w"]
 
     def send(self, command, quiet=False):
         network = self.settings["network"]
@@ -485,20 +656,26 @@ class OrionController:
         if not message.startswith("TLM:"):
             return None
         fields = {}
+        known_fields = {"drive", "locked", "mode", "arm", "uptime"}
         for part in message[4:].split(";"):
             if "=" not in part:
-                return None
+                continue
             key, value = part.split("=", 1)
-            fields[key] = value
+            if key in known_fields:
+                fields[key] = value
 
-        required = {"drive", "locked", "servo", "uptime"}
-        if not required.issubset(fields):
+        if not fields:
             return None
-        if fields["drive"] not in {"STOP", "FWD", "REV", "LEFT", "RIGHT"}:
+        if "drive" in fields and fields["drive"] not in {
+                "STOP", "FWD", "REV", "LEFT", "RIGHT", "UNKNOWN"}:
             return None
-        if fields["locked"] not in {"0", "1"} or not fields["uptime"].isdigit():
+        if "locked" in fields and fields["locked"] not in {"0", "1"}:
             return None
-        if not fields["servo"]:
+        if "mode" in fields and fields["mode"] not in MODE_NAMES:
+            return None
+        if "arm" in fields and fields["arm"] not in {"IDLE", "UP", "DOWN"}:
+            return None
+        if "uptime" in fields and not fields["uptime"].isdigit():
             return None
         return fields
 
@@ -531,11 +708,26 @@ class OrionController:
             self.telemetry_seen = True
             self.telemetry_lost = False
             self.last_telemetry_at = time.monotonic()
-            self.telemetry_locked = fields["locked"] == "1"
-            locked_text = "YES" if self.telemetry_locked else "NO"
+            self.telemetry_mode = fields.get("mode")
+            if (self.pending_mode_command is not None and
+                    self.telemetry_mode == self.pending_mode_target):
+                self.log(f"MODE CONFIRMED: {self.telemetry_mode}")
+                self.pending_mode_command = None
+                self.pending_mode_target = None
+                self.next_mode_retry_at = None
+            self._update_mode_mismatch(self.last_telemetry_at)
+
+            locked_value = fields.get("locked")
+            self.telemetry_locked = (None if locked_value is None
+                                     else locked_value == "1")
+            locked_text = ("UNKNOWN" if self.telemetry_locked is None
+                           else "YES" if self.telemetry_locked else "NO")
             self.telemetry_status.configure(
-                text=(f"ROVER: drive={fields['drive']} | locked={locked_text} "
-                      f"| servo={fields['servo']} | uptime={fields['uptime']} ms")
+                text=(f"ROVER: drive={fields.get('drive', 'UNKNOWN')} "
+                      f"| locked={locked_text} "
+                      f"| mode={fields.get('mode', 'UNKNOWN')} "
+                      f"| arm={fields.get('arm', 'UNKNOWN')} "
+                      f"| uptime={fields.get('uptime', '?')} ms")
             )
             self._refresh_telemetry_theme()
             self.log(f"RX {message}")
@@ -555,21 +747,33 @@ class OrionController:
 
     def on_press(self, event):
         key = event.keysym
-        if key == "F5":
+        physical_key = key.lower()
+        if physical_key in self.blocked_until_release or physical_key in self.keys_down:
+            return
+        self.keys_down.add(physical_key)
+
+        keys = self.settings["keys"]
+        if physical_key == "f5":
             self.reload_settings()
             return
-        if key.lower() == self.settings["virtual_logger"]["reset_key"].lower():
+        if physical_key == "escape":
+            self.quit()
+            return
+        if physical_key == self.settings["virtual_logger"]["reset_key"].lower():
             self.reset_virtual_logger()
             return
-        if key == "Escape":
-            self.quit()
+        if physical_key == keys["mode_toggle_key"].lower():
+            self._toggle_mode()
+            return
+        if physical_key == keys["exit_key"].lower():
+            self._change_mode("DRIVE", "CMD:RESET", force_reset=True)
             return
 
         configured_key, command = self._command_for_key(key)
         if command is None:
             return
 
-        if command in DRIVE_COMMANDS:
+        if command in REPEAT_COMMANDS:
             if configured_key not in self.pressed:
                 self.pressed.append(configured_key)
         elif configured_key not in self.pressed_actions:
@@ -577,15 +781,27 @@ class OrionController:
             self.send(command)
 
     def on_release(self, event):
+        physical_key = event.keysym.lower()
+        self.keys_down.discard(physical_key)
+        self.blocked_until_release.discard(physical_key)
         configured_key, _ = self._command_for_key(event.keysym)
         if configured_key in self.pressed:
+            was_active = self.pressed and self.pressed[-1] == configured_key
             self.pressed.remove(configured_key)
+            if was_active and self.was_driving:
+                self.send("CMD:STOP")
+                self.was_driving = False
+                self.last_drive_command = None
+                self.status.configure(text="STATUS: IDLE")
+                self._refresh_status_theme()
         self.pressed_actions.discard(configured_key)
 
     def on_focus_out(self, event):
-        if self.pressed or self.pressed_actions:
-            self.pressed.clear()
-            self.pressed_actions.clear()
+        had_held_keys = bool(self.keys_down or self.pressed or self.pressed_actions)
+        self._clear_held_keys(block_until_release=True)
+        self.keys_down.clear()
+        self.send("CMD:STOP")
+        if had_held_keys:
             self.log("Window lost focus: held keys cleared")
 
     def tick(self):
@@ -593,10 +809,13 @@ class OrionController:
             return
         self.poll_telemetry()
         self.check_telemetry_timeout()
+        now = time.monotonic()
+        self._send_mode_retry_if_due(now)
+        self._update_mode_mismatch(now)
         if self.pressed:
             key = self.pressed[-1]
-            command = self.settings["keys"].get(key)
-            if command in DRIVE_COMMANDS:
+            command = self._active_key_map().get(key)
+            if command in REPEAT_COMMANDS:
                 quiet = self.was_driving and command == self.last_drive_command
                 if self.send(command, quiet=quiet):
                     self.was_driving = True
@@ -616,16 +835,8 @@ class OrionController:
         if self.closed:
             return
         now = time.monotonic()
-        dt = max(0.0, now - self.last_energy_update)
-        self.last_energy_update = now
-        self.elapsed_seconds += dt
-
+        self._integrate_virtual_energy(now)
         virtual = self.settings["virtual_logger"]
-        current_presets = virtual["current_a"]
-        model_current = current_presets.get(self.virtual_state, current_presets["IDLE"])
-        self.current_a = model_current * virtual["terrain_load_factor"]
-        self.power_w = virtual["bus_voltage_v"] * self.current_a
-        self.energy_wh += self.power_w * dt / 3600.0
         self.refresh_virtual_logger()
 
         log_interval = self.settings["logging"]["logger_interval_s"]
@@ -635,19 +846,30 @@ class OrionController:
 
         self.root.after(virtual["update_interval_ms"], self.logger_tick)
 
+    def _integrate_virtual_energy(self, now=None):
+        if now is None:
+            now = time.monotonic()
+        dt = max(0.0, now - self.last_energy_update)
+        self.last_energy_update = now
+        self.elapsed_seconds += dt
+        self.energy_wh += self.power_w * dt / 3600.0
+
     def _simulation_log_line(self):
         battery_percent = self._battery_percent()
         elapsed = self._format_elapsed(self.elapsed_seconds)
         return (
             f"{SIMULATION_LABEL} | state={self.virtual_state} "
-            f"voltage={self.settings['virtual_logger']['bus_voltage_v']:.2f} V "
-            f"current={self.current_a:.2f} A power={self.power_w:.2f} W "
-            f"energy={self.energy_wh:.4f} Wh elapsed={elapsed} "
-            f"battery={battery_percent:.1f}%"
+            f"voltage=PLACEHOLDER {self.bus_voltage_v:.2f} V "
+            f"current=PLACEHOLDER {self.current_a:.2f} A "
+            f"power=PLACEHOLDER {self.power_w:.2f} W "
+            f"energy=PLACEHOLDER {self.energy_wh:.4f} Wh "
+            f"elapsed=PLACEHOLDER {elapsed} "
+            f"capacity=PLACEHOLDER {self.settings['virtual_logger']['battery_capacity_wh']['value']:.1f} Wh "
+            f"battery=PLACEHOLDER {battery_percent:.1f}%"
         )
 
     def _battery_percent(self):
-        capacity = self.settings["virtual_logger"]["battery_capacity_wh"]
+        capacity = self.settings["virtual_logger"]["battery_capacity_wh"]["value"]
         return max(0.0, min(100.0, 100.0 * (1.0 - self.energy_wh / capacity)))
 
     @staticmethod
@@ -659,26 +881,27 @@ class OrionController:
 
     def refresh_virtual_logger(self):
         virtual = self.settings["virtual_logger"]
-        self.placeholder_label.configure(text=virtual["placeholder_notice"])
         self.logger_values["state"].configure(text=self.virtual_state)
-        self.logger_values["voltage"].configure(text=f"{virtual['bus_voltage_v']:.2f} V")
-        self.logger_values["current"].configure(text=f"{self.current_a:.2f} A")
-        self.logger_values["power"].configure(text=f"{self.power_w:.2f} W")
-        self.logger_values["energy"].configure(text=f"{self.energy_wh:.4f} Wh")
-        self.logger_values["elapsed"].configure(text=self._format_elapsed(self.elapsed_seconds))
-        self.logger_values["battery"].configure(text=f"{self._battery_percent():.1f}%")
+        self.logger_values["voltage"].configure(text=f"PLACEHOLDER {self.bus_voltage_v:.2f} V")
+        self.logger_values["current"].configure(text=f"PLACEHOLDER {self.current_a:.2f} A")
+        self.logger_values["power"].configure(text=f"PLACEHOLDER {self.power_w:.2f} W")
+        self.logger_values["energy"].configure(text=f"PLACEHOLDER {self.energy_wh:.4f} Wh")
+        self.logger_values["elapsed"].configure(
+            text=f"PLACEHOLDER {self._format_elapsed(self.elapsed_seconds)}")
+        self.logger_values["capacity"].configure(
+            text=f"PLACEHOLDER {virtual['battery_capacity_wh']['value']:.1f} Wh")
+        self.logger_values["battery"].configure(
+            text=f"PLACEHOLDER {self._battery_percent():.1f}%")
 
     def reset_virtual_logger(self):
-        self.virtual_state = "IDLE"
         self.energy_wh = 0.0
         self.elapsed_seconds = 0.0
-        self.current_a = 0.0
-        self.power_w = 0.0
+        self._apply_virtual_state_preset()
         now = time.monotonic()
         self.last_energy_update = now
         self.last_periodic_log = now
         self.refresh_virtual_logger()
-        self.log(f"{SIMULATION_LABEL} | virtual logger reset")
+        self.log("Virtual logger reset; last-command state retained")
 
     def reload_settings(self):
         new_settings, errors = load_settings_file()
@@ -694,12 +917,7 @@ class OrionController:
         if network_changed:
             # Stop the previous target before changing the destination.
             self.send("CMD:STOP")
-            self.pressed.clear()
-            self.pressed_actions.clear()
-            self.was_driving = False
-            self.last_drive_command = None
-            self.status.configure(text="STATUS: IDLE")
-            self._refresh_status_theme()
+        self._clear_held_keys(block_until_release=True)
 
         old_logging = self.settings["logging"]
         new_logging = new_settings["logging"]
@@ -720,16 +938,22 @@ class OrionController:
             self.telemetry_seen = False
             self.telemetry_lost = False
             self.telemetry_locked = None
+            self.telemetry_mode = None
+            self.mode_disagree_since = None
+            self.mode_mismatch = False
             self.telemetry_status.configure(text="TELEMETRY WAITING")
             self._refresh_telemetry_theme()
-            # Register this controller socket with the newly selected rover.
+            self.pending_mode_command = None
+            self.pending_mode_target = None
+            self.next_mode_retry_at = None
+            # Register with the new rover, then synchronize the current mode.
+            self.send("CMD:STOP")
+            mode_command = "CMD:EXCAVATE" if self.mode == "EXCAVATE" else "CMD:RESET"
+            self._start_mode_confirmation(self.mode, mode_command)
+        else:
             self.send("CMD:STOP")
         self._apply_theme()
-        virtual = self.settings["virtual_logger"]
-        self.current_a = (virtual["current_a"].get(self.virtual_state,
-                                                    virtual["current_a"]["IDLE"])
-                          * virtual["terrain_load_factor"])
-        self.power_w = virtual["bus_voltage_v"] * self.current_a
+        self._apply_virtual_state_preset()
         self.refresh_virtual_logger()
         self.last_energy_update = time.monotonic()
 
@@ -744,8 +968,6 @@ class OrionController:
         for error in errors:
             self.log(f"SETTINGS ERROR: {error}")
         self.log("Settings reloaded")
-        self.log(SIMULATION_LABEL)
-        self.log(self.settings["virtual_logger"]["placeholder_notice"])
 
     def quit(self):
         if self.closed:

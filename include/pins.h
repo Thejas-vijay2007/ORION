@@ -1,21 +1,27 @@
 #pragma once
 
-// No GPIO assignments are populated until a human checks every connection.
-// Keep the verification flag at 0 until that wiring check is complete.
-#define PIN_PLAN_VERIFIED 0 // Set to 1 only after the human wiring check; valid values: 0 or 1
+// Proposed hardware pin plan. These assignments are not wiring-verified.
+// Keep PIN_PLAN_VERIFIED at 0 until the human wiring check is complete.
+#define PIN_PLAN_VERIFIED 0
 
-// Unset until wiring is checked. Do not invent or infer GPIO numbers.
-#define PIN_LEFT_EN       -1 // TBD: L298N ENA / left speed PWM
-#define PIN_LEFT_IN1      -1 // TBD: L298N IN1
-#define PIN_LEFT_IN2      -1 // TBD: L298N IN2
-#define PIN_RIGHT_EN      -1 // TBD: L298N ENB / right speed PWM
-#define PIN_RIGHT_IN3     -1 // TBD: L298N IN3
-#define PIN_RIGHT_IN4     -1 // TBD: L298N IN4
+// L298N board 1: left and right rover tracks.
+#define PIN_LEFT_EN              25 // Proposed left track PWM / L298N ENA
+#define PIN_LEFT_IN1             26 // Proposed L298N IN1
+#define PIN_LEFT_IN2             27 // Proposed L298N IN2
+#define PIN_RIGHT_EN             32 // Proposed right track PWM / L298N ENB
+#define PIN_RIGHT_IN3            33 // Proposed L298N IN3
+#define PIN_RIGHT_IN4            22 // Proposed L298N IN4
 
-// Unset until wiring is checked. Servo control is not implemented yet.
-#define PIN_SERVO_ARM     -1 // TBD: arm servo signal only
-#define PIN_SERVO_BUCKET  -1 // TBD: bucket servo signal only
+// L298N board 2: paired arm motors. Both motors receive the same motion request.
+#define PIN_EXC_MOTOR_A_EN       18 // Proposed arm motor A PWM / L298N ENA
+#define PIN_EXC_MOTOR_A_IN1      19 // Proposed L298N IN1
+#define PIN_EXC_MOTOR_A_IN2      21 // Proposed L298N IN2
+#define PIN_EXC_MOTOR_B_EN       23 // Proposed arm motor B PWM / L298N ENB
+#define PIN_EXC_MOTOR_B_IN3      16 // Proposed L298N IN3
+#define PIN_EXC_MOTOR_B_IN4      17 // Proposed L298N IN4
 
-// Reserved spares: GPIO 16, 17, 21, 13, 4. Do not use.
-// Never use GPIO 6-11 (flash) or GPIO 34-39 as outputs.
-// Avoid boot-sensitive GPIO 0, 2, 5, 12, and 15.
+// Optional active-low limit switch inputs. Leave unset until wired and checked.
+#define PIN_EXC_LIMIT_TOP        -1 // TBD, optional arm-top switch
+#define PIN_EXC_LIMIT_BOTTOM     -1 // TBD, optional arm-bottom switch
+
+// Never use GPIO 6-11 (flash). GPIO 34-39 are input-only and cannot drive outputs.

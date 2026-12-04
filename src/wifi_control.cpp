@@ -9,11 +9,29 @@ static IPAddress telemetryClientIp;
 static uint16_t telemetryClientPort = 0;
 static bool hasTelemetryClient = false;
 static bool controlLinkReady = false;
+static bool apPasswordNeedsChange = false;
+static bool apPasswordWarningPrinted = false;
+static unsigned long lastApPasswordWarningMs = 0;
+
+static const char* const AP_PASSWORD_PLACEHOLDER =
+    "ORION_CHANGE_BEFORE_PUBLIC_REPO";
 
 static bool isConfiguredPassword() {
   const size_t length = strlen(AP_PASSWORD);
-  return strcmp(AP_PASSWORD, "SET_A_UNIQUE_PASSWORD") != 0 &&
-         length >= 8 && length <= 63;
+  apPasswordNeedsChange = strcmp(AP_PASSWORD, AP_PASSWORD_PLACEHOLDER) == 0;
+  return !apPasswordNeedsChange && length >= 8 && length <= 63;
+}
+
+static void printApPasswordWarningIfDue(bool force) {
+  if (!apPasswordNeedsChange) return;
+
+  const unsigned long now = millis();
+  if (force || !apPasswordWarningPrinted ||
+      (now - lastApPasswordWarningMs) >= PIN_WARNING_INTERVAL_MS) {
+    Serial.println("AP disabled: change AP_PASSWORD in config.h");
+    apPasswordWarningPrinted = true;
+    lastApPasswordWarningMs = now;
+  }
 }
 
 bool wifiControlBegin() {
@@ -22,7 +40,10 @@ bool wifiControlBegin() {
   telemetryClientPort = 0;
 
   if (!isConfiguredPassword()) {
-    Serial.println("Wi-Fi startup failed: set a unique AP_PASSWORD (8-63 characters)");
+    printApPasswordWarningIfDue(true);
+    if (!apPasswordNeedsChange) {
+      Serial.println("Wi-Fi startup failed: AP_PASSWORD must be 8-63 characters");
+    }
     return false;
   }
   if (!WiFi.mode(WIFI_AP)) {
@@ -46,6 +67,10 @@ bool wifiControlBegin() {
 }
 
 OrionCommand wifiControlPoll() {
+  if (apPasswordNeedsChange) {
+    printApPasswordWarningIfDue(false);
+    return CMD_NONE;
+  }
   if (!controlLinkReady) return CMD_NONE;
   int size = udp.parsePacket();
   if (size <= 0) return CMD_NONE;
@@ -69,6 +94,8 @@ OrionCommand wifiControlPoll() {
   else if (len == sizeof("CMD:RIGHT") - 1 && memcmp(buf, "CMD:RIGHT", sizeof("CMD:RIGHT") - 1) == 0) command = CMD_RIGHT;
   else if (len == sizeof("CMD:EXCAVATE") - 1 && memcmp(buf, "CMD:EXCAVATE", sizeof("CMD:EXCAVATE") - 1) == 0) command = CMD_EXCAVATE;
   else if (len == sizeof("CMD:RESET") - 1 && memcmp(buf, "CMD:RESET", sizeof("CMD:RESET") - 1) == 0) command = CMD_RESET;
+  else if (len == sizeof("CMD:ARM_UP") - 1 && memcmp(buf, "CMD:ARM_UP", sizeof("CMD:ARM_UP") - 1) == 0) command = CMD_ARM_UP;
+  else if (len == sizeof("CMD:ARM_DOWN") - 1 && memcmp(buf, "CMD:ARM_DOWN", sizeof("CMD:ARM_DOWN") - 1) == 0) command = CMD_ARM_DOWN;
 
   // Telemetry goes only to a client that sent a recognised command packet.
   if (command != CMD_UNKNOWN) {
@@ -95,6 +122,8 @@ const char* commandName(OrionCommand c) {
     case CMD_RIGHT:    return "RIGHT";
     case CMD_EXCAVATE: return "EXCAVATE";
     case CMD_RESET:    return "RESET";
+    case CMD_ARM_UP:   return "ARM_UP";
+    case CMD_ARM_DOWN: return "ARM_DOWN";
     case CMD_UNKNOWN:  return "UNKNOWN";
     default:           return "NONE";
   }

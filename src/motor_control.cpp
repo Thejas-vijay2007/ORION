@@ -2,41 +2,15 @@
 
 #include "config.h"
 #include "pins.h"
+#include "pin_guard.h"
 
 static const uint8_t LEFT_PWM_CHANNEL = 0;
 static const uint8_t RIGHT_PWM_CHANNEL = 1;
 
 static bool motorEnabled = false;
-static bool pinWarningPrinted = false;
 static float leftSpeedNow = 0.0f;
 static float rightSpeedNow = 0.0f;
 static unsigned long lastRampUpdateMs = 0;
-static unsigned long lastPinWarningMs = 0;
-
-static void printPinPlanWarningIfDue() {
-  const unsigned long now = millis();
-  if (!pinWarningPrinted || (now - lastPinWarningMs) >= PIN_WARNING_INTERVAL_MS) {
-    Serial.println("WARNING: pin plan not verified");
-    pinWarningPrinted = true;
-    lastPinWarningMs = now;
-  }
-}
-
-static bool motorPinsAreValid() {
-  const int pins[] = {
-    PIN_LEFT_EN, PIN_LEFT_IN1, PIN_LEFT_IN2,
-    PIN_RIGHT_EN, PIN_RIGHT_IN3, PIN_RIGHT_IN4
-  };
-  const uint8_t pinCount = sizeof(pins) / sizeof(pins[0]);
-
-  for (uint8_t i = 0; i < pinCount; ++i) {
-    if (pins[i] < 0) return false;
-    for (uint8_t j = i + 1; j < pinCount; ++j) {
-      if (pins[i] == pins[j]) return false;
-    }
-  }
-  return true;
-}
 
 static bool settingsAreValid() {
   return PIN_WARNING_INTERVAL_MS > 0 &&
@@ -122,15 +96,9 @@ void motorBegin() {
   rightSpeedNow = 0.0f;
   lastRampUpdateMs = millis();
 
-  if (PIN_PLAN_VERIFIED != 1) {
-    printPinPlanWarningIfDue();
-    return;
-  }
-
-  if (!motorPinsAreValid()) {
-    Serial.println("motor_control: pins TBD -> disabled");
-    return;
-  }
+  // The shared guard validates the complete pin plan before any output setup.
+  pinGuardBegin();
+  if (!pinGuardOutputsAllowed()) return;
 
   // Establish low enable and direction levels before any later failure return.
   establishSafePinLevels();
@@ -173,10 +141,7 @@ void motorStopAll() {
 }
 
 void motorUpdate(OrionCommand safeDrive) {
-  if (PIN_PLAN_VERIFIED != 1) {
-    printPinPlanWarningIfDue();
-    return;
-  }
+  if (!pinGuardOutputsAllowed()) return;
   if (!motorEnabled) return;
 
   float targetLeft = 0.0f;

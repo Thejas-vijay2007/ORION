@@ -45,22 +45,22 @@ Edit `orion_settings.json` for:
 - `virtual_logger`: placeholder voltage/current model, terrain factor, capacity, update interval, and reset key.
 - `ui`: font size and high-contrast colors.
 
-Missing settings use application defaults. Invalid JSON is reported in the log panel and the app continues with the last valid settings. Do not remove the persistent simulated-data warning. The model is not a measurement. The COTS DC energy logger is a separate physical competition requirement and must remain connected and visible in the demonstration video.
+Missing settings use application defaults. Invalid JSON is reported in the log panel and the app continues with the last valid settings. Do not remove the persistent simulated-data warning. The model is simulated only and is not a measurement; there is no physical energy logger in the system.
 
 ## Hard rules
 
-1. Never invent GPIO numbers, wiring, motor voltage/current, battery type/voltage, BEC rating, or fuse rating. Any unprovided pin values stay `-1` / TBD.
+1. Never invent GPIO numbers, wiring, motor voltage/current, battery type/voltage, or fuse rating. Any unprovided pin values stay `-1` / TBD.
 2. A module with unset pins must print its required `pins TBD -> disabled` message and safely do nothing. When `PIN_PLAN_VERIFIED` is `0`, firmware must print `WARNING: pin plan not verified` at boot and every 5 seconds and keep motor outputs disabled.
 3. Motors obey **only** `safetyDriveCommand()`. Never pass raw UDP commands directly to motor outputs.
 4. Do not add `delay()` to the control loop or modules. Use `millis()` timing.
 5. Preserve the 3,000 ms startup lockout and 500 ms stale-command failsafe. A software stop does not replace the latching hardware E-STOP.
-6. Servos use the external 6 V BEC, never an ESP32 pin. Clamp servo angles.
+6. The arm mechanism uses paired DC motors; hardware ratings remain TBD until supplied and verified.
 7. Keep one module per file and edit only files needed for the current task. Use clear comments for a mechanical-engineering student.
 8. Human-adjustable firmware values belong in `config.h` or `pins.h`; laptop values belong in this JSON file. Document units and valid ranges. Simulation values must be marked as placeholders.
 9. Never present simulated energy values as measurements. Keep `SIMULATED (preset model, not a measurement)` visible wherever simulated values appear, including the `.txt` log.
 10. Do not claim lockout, normal-drive, or failsafe hardware tests passed unless the human performed them and reported the results.
-11. Codex may build firmware with `pio run`, but must **never upload** it to hardware. Do not execute motor or servo commands on physical hardware without explicit human authorization.
+11. Codex may build firmware with `pio run`, but must **never upload** it to hardware. Do not execute motor commands on physical hardware without explicit human authorization.
 
 ## Safety-sensitive firmware changes
 
-Before editing `safety_system`, `motor_control`, `pins.h`, motor-driver configuration, servo control, E-STOP, lockout, or failsafe behavior, explain the proposed change, list the files, describe consequences, and wait for explicit human sign-off. Never infer or populate unverified hardware specifications.
+Before editing `safety_system`, `motor_control`, `pin_guard`, `pins.h`, motor-driver configuration, E-STOP, lockout, or failsafe behavior, explain the proposed change, list the files, describe consequences, and wait for explicit human sign-off. Never infer or populate unverified hardware specifications.

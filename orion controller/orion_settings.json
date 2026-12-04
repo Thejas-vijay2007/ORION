@@ -5,12 +5,18 @@
     "send_interval_ms": 100
   },
   "keys": {
-    "Up": "CMD:FWD",
-    "Down": "CMD:REV",
-    "Left": "CMD:LEFT",
-    "Right": "CMD:RIGHT",
-    "e": "CMD:EXCAVATE",
-    "r": "CMD:RESET"
+    "drive": {
+      "Up": "CMD:FWD",
+      "Down": "CMD:REV",
+      "Left": "CMD:LEFT",
+      "Right": "CMD:RIGHT"
+    },
+    "excavation": {
+      "Up": "CMD:ARM_UP",
+      "Down": "CMD:ARM_DOWN"
+    },
+    "mode_toggle_key": "e",
+    "exit_key": "r"
   },
   "logging": {
     "log_folder": "logs",
@@ -18,17 +24,48 @@
     "logger_interval_s": 5
   },
   "virtual_logger": {
-    "placeholder_notice": "PLACEHOLDER PRESETS: replace these display-model values with team-approved simulation values. They are not hardware specifications.",
-    "bus_voltage_v": 12.0,
-    "current_a": {
-      "IDLE": 0.2,
-      "FWD": 1.2,
-      "REV": 1.2,
-      "TURN": 1.8,
-      "EXCAVATE": 1.0
+    "state_presets": {
+      "IDLE": {
+        "label": "PLACEHOLDER",
+        "bus_voltage_v": 12.0,
+        "current_a": 0.2,
+        "power_w": 2.4
+      },
+      "FWD": {
+        "label": "PLACEHOLDER",
+        "bus_voltage_v": 12.0,
+        "current_a": 1.2,
+        "power_w": 14.4
+      },
+      "REV": {
+        "label": "PLACEHOLDER",
+        "bus_voltage_v": 12.0,
+        "current_a": 1.2,
+        "power_w": 14.4
+      },
+      "TURN": {
+        "label": "PLACEHOLDER",
+        "bus_voltage_v": 12.0,
+        "current_a": 1.8,
+        "power_w": 21.6
+      },
+      "ARM_UP": {
+        "label": "PLACEHOLDER",
+        "bus_voltage_v": 12.0,
+        "current_a": 1.0,
+        "power_w": 12.0
+      },
+      "ARM_DOWN": {
+        "label": "PLACEHOLDER",
+        "bus_voltage_v": 12.0,
+        "current_a": 1.0,
+        "power_w": 12.0
+      }
     },
-    "terrain_load_factor": 1.0,
-    "battery_capacity_wh": 100.0,
+    "battery_capacity_wh": {
+      "label": "PLACEHOLDER",
+      "value": 100.0
+    },
     "update_interval_ms": 250,
     "reset_key": "F6"
   },

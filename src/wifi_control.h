@@ -10,7 +10,9 @@ enum OrionCommand {
   CMD_RIGHT,
   CMD_EXCAVATE,
   CMD_RESET,
-  CMD_UNKNOWN     // packet received but not recognised
+  CMD_UNKNOWN,    // packet received but not recognised
+  CMD_ARM_UP,
+  CMD_ARM_DOWN
 };
 
 bool wifiControlBegin(); // false when the AP or UDP command link could not start

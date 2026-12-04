@@ -1,11 +1,17 @@
 #include <Arduino.h>
-#include "wifi_control.h"
-#include "safety_system.h"
-#include "motor_control.h"
-#include "config.h"
 
-static OrionCommand lastDrive = CMD_STOP;
-static bool lockoutNoticed = false;
+#include "config.h"
+#include "excavator_control.h"
+#include "motor_control.h"
+#include "pin_guard.h"
+#include "safety_system.h"
+#include "wifi_control.h"
+
+static OrionCommand lastDriveState = CMD_STOP;
+static OrionCommand lastArmCommand = CMD_STOP;
+static OrionCommand lastArmOutputState = CMD_STOP;
+static bool lastMode = false;
+static bool lockoutDriveNoticed = false;
 static unsigned long lastTelemetryMs = 0;
 
 static bool isMotionCommand(OrionCommand cmd) {
@@ -13,55 +19,85 @@ static bool isMotionCommand(OrionCommand cmd) {
          cmd == CMD_LEFT || cmd == CMD_RIGHT;
 }
 
+static const char* armStateName(OrionCommand state) {
+  if (state == CMD_ARM_UP) return "UP";
+  if (state == CMD_ARM_DOWN) return "DOWN";
+  return "IDLE";
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.println();
-  Serial.println("ORION motor control integration");
-  if (!wifiControlBegin()) {
-    Serial.println("Command link unavailable; drive commands and telemetry disabled");
-  }
+  Serial.println("ORION drive and excavation firmware");
+
+  // Start the lockout timer immediately after serial initialization.
   safetyBegin();
+  if (!wifiControlBegin()) {
+    Serial.println("Command link unavailable; drive and arm commands disabled");
+  }
   motorBegin();
+  excavatorBegin();
+  lastMode = safetyIsExcavationMode();
 }
 
 void loop() {
+  pinGuardUpdate();
   OrionCommand cmd = wifiControlPoll();
-
-  if (cmd == CMD_UNKNOWN) {
-    Serial.printf("[%lu ms] RX UNKNOWN packet ignored\n", millis());
-  }
-
-  if (safetyIsLocked() && isMotionCommand(cmd) && !lockoutNoticed) {
-    Serial.println("LOCKOUT active: motion commands ignored");
-    lockoutNoticed = true;
-  }
-
   safetyUpdate(cmd);
 
-  // Motors receive only the command approved by the safety system.
-  OrionCommand safeDrive = safetyDriveCommand();
-  motorUpdate(safeDrive);
+  const bool excavationMode = safetyIsExcavationMode();
+  const bool modeChanged = excavationMode != lastMode;
+  const bool stopRequested = cmd == CMD_STOP || cmd == CMD_RESET;
 
-  if (safeDrive != lastDrive) {
-    Serial.printf("[%lu ms] DRIVE STATE -> %s\n",
-                  millis(), commandName(safeDrive));
-    lastDrive = safeDrive;
+  // Stop both modules in this loop on mode changes and explicit STOP/RESET.
+  if (modeChanged || stopRequested) {
+    motorStopAll();
+    excavatorStopAll();
+  }
+  if (modeChanged) {
+    Serial.printf("MODE -> %s\n", excavationMode ? "EXCAVATE" : "DRIVE");
+  }
+  lastMode = excavationMode;
+
+  const OrionCommand safeDrive = safetyDriveCommand();
+  const OrionCommand safeArmCommand = safetyArmCommand();
+  if (excavationMode) {
+    excavatorUpdate(safeArmCommand);
+  } else {
+    motorUpdate(safeDrive);
   }
 
-  // Excavation hardware is not integrated yet, so accepted actions are logged only.
-  if ((cmd == CMD_EXCAVATE || cmd == CMD_RESET) && !safetyIsLocked()) {
-    Serial.printf("[%lu ms] ACTION %s (logging only; servo module not integrated)\n",
-                  millis(), commandName(cmd));
+  if (safetyIsLocked() && isMotionCommand(cmd) && !lockoutDriveNoticed) {
+    Serial.println("LOCKOUT active: motion commands ignored");
+    lockoutDriveNoticed = true;
+  }
+  if (!safetyIsLocked()) lockoutDriveNoticed = false;
+
+  if (safeDrive != lastDriveState) {
+    Serial.printf("DRIVE STATE -> %s\n", commandName(safeDrive));
+    lastDriveState = safeDrive;
+  }
+
+  if (safeArmCommand != lastArmCommand) {
+    Serial.printf("ARM COMMAND -> %s\n", armStateName(safeArmCommand));
+    lastArmCommand = safeArmCommand;
+  }
+
+  const OrionCommand armOutputState = excavationMode ? excavatorState() : CMD_STOP;
+  if (armOutputState != lastArmOutputState) {
+    Serial.printf("ARM OUTPUT -> %s\n", armStateName(armOutputState));
+    lastArmOutputState = armOutputState;
   }
 
   const unsigned long now = millis();
   if (now - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
     lastTelemetryMs = now;
-    char telemetry[96];
+    char telemetry[128];
     snprintf(telemetry, sizeof(telemetry),
-             "TLM:drive=%s;locked=%u;servo=LOG_ONLY;uptime=%lu",
+             "TLM:drive=%s;locked=%u;mode=%s;arm=%s;uptime=%lu",
              commandName(safeDrive), safetyIsLocked() ? 1U : 0U,
-             static_cast<unsigned long>(now));
+             excavationMode ? "EXCAVATE" : "DRIVE",
+             armStateName(armOutputState), static_cast<unsigned long>(now));
     wifiControlSendTelemetry(telemetry);
   }
 }
